@@ -397,6 +397,9 @@ Note from [pypi.org](https://pypi.org/project/hoymiles-wifi/):
 Setting the update interval (i.e. option `query_interval`) below approximately 32 seconds may disable Hoymiles cloud functionality. To ensure proper communication with Hoymiles servers, keep the update interval at or above this threshold.
 Setting the update interval to 1–2 seconds could also cause disruptions in the App's connection.
 
+From my experience an interval of 60 seconds is required to keep the 
+Hoymiles cloud updates running.
+
 #### Hoymiles PVI AC
 
 Tag | Unit | Description
@@ -405,8 +408,9 @@ Tag | Unit | Description
 `pviACcurrent` | A | inverter AC output current
 `pviACfrequency` | Hz | frequency at the inverter (2 decimals only)
 `pviACpower` | W | inverter AC output power
-`pviACreactivePower | var | inverter AC output reactive power
+`pviACreactivePower` | var | inverter AC output reactive power
 `pviTemp` | °C | inverter temperature
+`sumSolarEnergy` | Wh | AC energy earned during the archive interval
 
 #### Hoymiles PVI DC
 
@@ -415,8 +419,13 @@ Tag | Unit | Description
 `pviDCvoltageT*` | V | actual tracker voltage (`*` = [0,1,2,3])
 `pviDCcurrentT*` | A | actual tracker current (`*` = [0,1,2,3])
 `pviDCpowerT*` | W | actual tracker power (`*` = [0,1,2,3])
-`pviDCenergyT*` | Wh | earned energy (`*` = [0,1,2,3])
+`pviDCenergyT*` | Wh | earned energy since installation (`*` = [0,1,2,3])
 `pviDCenergyDailyT*` | Wh | earned energy of today (`*` = [0,1,2,3])
+`pviDCenergy` | Wh | earned energy of all trackers together since installation
+`pviDCenergyDaily` | Wh | earned energy of today of all trackers together
+
+To get the energy of a period of time use the `.diff` aggregator for
+`pviDCenergy*` and the `.sum` aggregator for `sumSolarEnergy`.
 
 ### netzfrequenzmessung.de
 

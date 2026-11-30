@@ -2,7 +2,7 @@
 #
 # WeeWX service to read data from E3/DC power station
 #
-# Copyright (C) 2021 Johanna Roedenbeck
+# Copyright (C) 2021-2026 Johanna Karen Roedenbeck
 # thanks to Tom Keffer and Matthew Wall for WeeWX weather software
 # RSCP API copyright Hager Energy GmbH
 # MQTT output inspired by weewx-mqtt by Matthew Wall
@@ -444,16 +444,22 @@ DTU_SGS_OBS = {
     'frequency':('pviACfrequency','hertz','group_frequency',None),
     'active_power':('pviACpower','watt','group_power',None),
     'reactive_power':('pviACreactivePower','watt','group_power',None),
+    'power_factor':('pviACpowerFactor',None,None,None),
     'current':('pviACcurrent','amp','group_amp',None),
     'temperature':('pviTemp','degree_C','group_temperature',None),
+    # calculated values
+    'energy_daily':('pviDCenergyToday','watt_hour','group_energy',ACCUM_LAST),
+    'energy_total':('pviDCenergy','watt_hour','group_energy',ACCUM_LAST),
+    'U*I*cos(phi)':('calculatedPower','watt','group_power',None),
+    'sum_energy_total':('sumSolarEnergy','watt_hour','group_energy',ACCUM_SUM),
 }
 
 DTU_PV_OBS = {
     'voltage':('pviDCvoltage','volt','group_volt',None),
     'current':('pviDCcurrent','amp','group_amp',None),
     'power':('pviDCpower','watt','group_power',None),
-    'energyTotal':('pviDCenergy','watt_hour','group_energy',ACCUM_LAST),
-    'energyDaily':('pviDCenergyToday','watt_hour','group_energy',ACCUM_LAST),
+    'energy_total':('pviDCenergy','watt_hour','group_energy',ACCUM_LAST),
+    'energy_daily':('pviDCenergyToday','watt_hour','group_energy',ACCUM_LAST),
 }
 
 NETZFREQUENZMESSUNGDE_OBS = {
@@ -592,13 +598,19 @@ class BaseThread(threading.Thread):
 class DTUThread(BaseThread):
 
     DECIMALS = {
-        'voltage': 0.1,          # SGS (AC), PV (DC)
-        'frequency': 0.01,       # SGS (AC)
-        'active_power': 0.1,     # SGS (AC)
-        'current': 0.01,         # SGS (AC), PV (DC)
-        'power_factor': 0.001,   # SGS (AC)
-        'temperature': 0.1,      # SGS
-        'power':0.1,             # PV (DC)
+        'voltage': 0.1,                # SGS (AC), PV (DC)
+        'frequency': 0.01,             # SGS (AC)
+        'active_power': 0.1,           # SGS (AC)
+        'current': 0.01,               # SGS (AC), PV (DC)
+        'power_factor': 0.001,         # SGS (AC)
+        'temperature': 0.1,            # SGS
+        'warning_number':1,            # SGS
+        'link_status':1,               # SGS
+        'modulation_index_signal': 1,  # SGS
+        'power':0.1,                   # PV (DC)
+        'energy_total': 1.0,           # PV (DC)
+        'energy_daily': 1.0,           # PV (DC)
+        'error_code': 1,               # PV (DC)
     }
     
     def  __init__(self, thread_name, protocol, address, inverter_list, query_interval, mqtt_queue, mqtt_topic):
@@ -607,6 +619,7 @@ class DTUThread(BaseThread):
         self.query_interval = weeutil.weeutil.to_float(query_interval)
         self.mqtt_queue = mqtt_queue
         self.mqtt_topic = mqtt_topic
+        self.last_energy = dict()
         # set the observation tpyes according to the configured list of inverters
         if inverter_list:
             self.inv_key = lambda sn,obs: '%s:%s' % (sn,obs)
@@ -638,6 +651,11 @@ class DTUThread(BaseThread):
                             ),
                             val[1],val[2],val[3]
                         )
+                sumSolarEnergy_name = '%s%sumSolarEnergy%s' % (
+                    prefix,
+                    'S' if prefix else 's',
+                    suffix,
+                )
         else:
             self.inv_key = lambda sn,obs: str(obs)
             self.obs_dict = DTU_SGS_OBS
@@ -675,10 +693,13 @@ class DTUThread(BaseThread):
         """
         # data fields: device_serial_number, timestamp, ap, firmware_version, sgs_data, pv_data
         x = dict()
-        # inverter data
+        energy = dict()
+        # inverter readings
         # data fields: serial_number, firmware_version, voltage, frequency, active_power, current, power_factor, temperature, warning_number, link_status, modulation_index_signal
         for sgs in reply.sgs_data:
+            # inverter serial number
             sn = sgs.serial_number
+            # inverter readings
             for obs, val in sgs.ListFields():
                 try:
                     obs_name = obs.name
@@ -686,19 +707,78 @@ class DTUThread(BaseThread):
                     x[self.inv_key(sn,obs_name)] = round(weeutil.weeutil.to_float(val)*DTUThread.DECIMALS[obs_name],3) if obs_name in DTUThread.DECIMALS else val
                 except (ValueError, TypeError, ArithmeticError):
                     pass
-        # pv module data
+            # initialize energy calculation
+            try:
+                energy[sn] = {
+                    'ac':sgs.active_power,
+                    'power':0,
+                    'power_ct':0,
+                    'energy_total':0,
+                    'energy_total_ct':0,
+                    'energy_daily':0,
+                    'energy_daily_ct':0,
+                }
+            except LookupError:
+                pass
+            try:
+                x[self.inv_key(sn,'U*I*cos(phi)')] = round(sgs.voltage*DTUThread.DECIMALS['voltage']*sgs.current*DTUThread.DECIMALS['current']*sgs.power_factor*DTUThread.DECIMALS['power_factor'],1)
+            except (ValueError, TypeError, ArithmeticError):
+                pass
+            #loginf('active_power %s, U*I*cos(phi) %s, power factor %s' % (sgs.active_power*0.1,sgs.voltage*0.1*sgs.current*0.01*sgs.power_factor*0.001,sgs.power_factor*0.001))
+        # pv module readings
         # data fields: serial_number, port_number, voltage, current, power, energy_total, energy_daily, error_code
         for pv in reply.pv_data:
             #loginf('pvData %s' % pv)
+            # inverter serial number
             sn = pv.serial_number
+            # tracker
             track = pv.port_number
+            # pv module readings
             for obs, val in pv.ListFields():
                 try:
                     obs_name = obs.name
                     if obs_name in DTUThread.DECIMALS:
                         x['%s:T%s' % (self.inv_key(sn,obs_name),track)] = round(weeutil.weeutil.to_float(val)*DTUThread.DECIMALS[obs_name],3)
+                    if obs_name in {'energy_total', 'energy_daily', 'power'}:
+                        energy[sn][obs_name] += val
+                        energy[sn]['%s_ct' % obs_name] += 1
+                except (ValueError, TypeError, ArithmeticError, LookupError):
+                    pass
+        # energy
+        for sn, val in energy.items():
+            new_energy = {'energy_daily':0, 'energy_total':None}
+            # eta
+            try:
+                eta = float(val['ac'])/float(val['power'])
+                x[self.inv_key(sn,'eta')] = eta
+                #loginf('eta %s' % eta)
+            except (ValueError, TypeError, ArithmeticError):
+                eta = None
+            # energy
+            for obs in {'energy_daily', 'energy_total'}:
+                try:
+                    if val['%s_ct' % obs]:
+                        el = val[obs]
+                        x[self.inv_key(sn,obs)] = round(
+                            weeutil.weeutil.to_float(el)*DTUThread.DECIMALS[obs],
+                            3
+                        )
+                        new_energy[obs] = el
+                        last = self.last_energy.get(sn,dict()).get(obs)
+                        if last is not None and el>=last:
+                            diff = weeutil.weeutil.to_float(el-last)
+                            x[self.inv_key(sn,'sum_%s' % obs)] = diff*eta*DTUThread.DECIMALS[obs] if diff!=0 else 0.0
                 except (ValueError, TypeError, ArithmeticError):
                     pass
+            # remember the last energy readings
+            try:
+                self.last_energy[sn] = {
+                    'energy_daily': new_energy.get('energy_daily'),
+                    'energy_total': new_energy.get('energy_total'),
+                    'timestamp': reply.timestamp,
+                }
+            except (ValueError, TypeError, LookupError):
+                pass
         # queue data
         if x: self.put_data(x)
     
