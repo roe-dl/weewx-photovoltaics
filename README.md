@@ -6,6 +6,7 @@ This extension actually supports:
 * Hager E3/DC power plant
 * Hoymiles inverter
 * MyPV ACTHOR
+* Shelly devices
 * netzfrequenzmessung.de API
 
 Display example:
