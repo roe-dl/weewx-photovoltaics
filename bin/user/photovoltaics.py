@@ -16,6 +16,7 @@ import json
 import sys
 import traceback
 import os.path
+import http.client
 
 try:
     from e3dc import E3DC,AuthenticationError,CommunicationError,FrameError,PollError,SendError
@@ -439,6 +440,55 @@ MYPV_OBS = {
     'freq':('heataccuMainsFrequency','hertz','group_frequency',None)
     }
 
+SHELLY_OBS = {
+    # 3-phase
+    'a_voltage':('VoltageL1','volt','group_volt',None),
+    'b_voltage':('VoltageL2','volt','group_volt',None),
+    'c_voltage':('VoltageL3','volt','group_volt',None),
+    'a_current':('CurrentL1','volt','group_amp',None),
+    'b_current':('CurrentL2','volt','group_amp',None),
+    'c_current':('CurrentL3','volt','group_amp',None),
+    'n_current':('CurrentN','volt','group_amp',None),
+    'a_freq':('FrequencyL1','hertz','group_frequency',None),
+    'b_freq':('FrequencyL2','hertz','group_frequency',None),
+    'c_freq':('FrequencyL3','hertz','group_frequency',None),
+    'a_pf':('PowerFactorL1',None,None,None),
+    'b_pf':('PowerFactorL2',None,None,None),
+    'c_pf':('PowerFactorL3',None,None,None),
+    'a_act_power':('PowerL1','watt','group_power',None),
+    'b_act_power':('PowerL2','watt','group_power',None),
+    'c_act_power':('PowerL3','watt','group_power',None),
+    'a_aprt_power':('ApparentPowerL1','watt','group_power',None), # VA
+    'b_aprt_power':('ApparentPowerL2','watt','group_power',None), # VA
+    'c_aprt_power':('ApparentPowerL3','watt','group_power',None), # VA
+    'total_act_power':('Power','watt','group_power',None),
+    'total_aprt_power':('ApparentPower','watt','group_power',None), # VA
+    'a_total_act_energy':('ConsumedEnergyL1','watt_hour','group_energy',None),
+    'b_total_act_energy':('ConsumedEnergyL2','watt_hour','group_energy',None),
+    'c_total_act_energy':('ConsumedEnergyL3','watt_hour','group_energy',None),
+    'a_total_act_ret_energy':('ProducedEnergyL1','watt_hour','group_energy',None),
+    'b_total_act_ret_energy':('ProducedEnergyL2','watt_hour','group_energy',None),
+    'c_total_act_ret_energy':('ProducedEnergyL3','watt_hour','group_energy',None),
+    'total_act':('ConsumedEnergy','watt_hour','group_energy',None),
+    'total_act_ret':('ProducedEnergy','watt_hour','group_energy',None),
+    # 1-phase
+    'voltage':('Voltage','volt','group_volt',None),
+    'current':('Current','amp','group_amp',None),
+    'freq':('Frequency','hertz','group_frequency',None),
+    'act_power':('Power','watt','group_power',None),
+    'ret_act_power':('RetPower','watt','group_power',None),
+    'total_act_energy':('ConsumedEnergy','watt_hour','group_energy',ACCUM_LAST),
+    'total_act_ret_energy':('ProducedEnergy','watt_hour','group_energy',ACCUM_LAST),
+    # switch
+    'pf':('PowerFactor',None,None,None),
+    'apower':('Power','watt','group_power',None),
+    'aprtpower':('ApparentPower','watt','group_power',None), # VA
+    'on':('OnDur','second','group_deltatime',ACCUM_SUM),
+    # calculated values
+    'sum_total_act_energy':('SumConsumedEnergy','watt_hour','group_energy',ACCUM_SUM),
+    'sum_total_act_ret_energy':('SumProducedEnergy','watt_hour','group_energy',ACCUM_SUM),
+}
+
 DTU_SGS_OBS = {
     'voltage':('pviACvoltage','volt','group_volt',None),
     'frequency':('pviACfrequency','hertz','group_frequency',None),
@@ -479,6 +529,8 @@ def get_obs_dict(protocol):
         return MYPV_OBS
     if protocol.upper()=='DTU':
         return DTU_SGS_OBS
+    if protocol.lower()=='shelly':
+        return SHELLY_OBS
     if protocol.lower()=='netzfrequenzmessungde':
         return NETZFREQUENZMESSUNGDE_OBS
     return dict()
@@ -755,6 +807,9 @@ class DTUThread(BaseThread):
             except (ValueError, TypeError, ArithmeticError):
                 eta = None
             # energy
+            # Note: The readings are integer. So there is no accuracy issue
+            #       with an ever increasing value as Python has no maximum
+            #       integer.
             for obs in {'energy_daily', 'energy_total'}:
                 try:
                     if val['%s_ct' % obs]:
@@ -818,8 +873,6 @@ class DTUThread(BaseThread):
 ##############################################################################
 #    Thread to retrieve data from myPV
 ##############################################################################
-
-import http.client
 
 class MyPVThread(BaseThread):
 
@@ -942,6 +995,231 @@ class MyPVThread(BaseThread):
             loginf("thread '%s', host '%s' stopped" % (self.name,self.address))
 
 
+##############################################################################
+#    Thread to retrieve data from Shelly devices                             #
+##############################################################################
+
+class ShellyThread(BaseThread):
+
+    COMPONENTS = {
+        # 3-phase power meter
+        'em':{'a_voltage','b_voltage','c_voltage','a_current','b_current','c_current','a_act_power','b_act_power','c_act_power','a_aprt_power','b_aprt_power','c_aprt_power','a_pf','b_pf','c_pf','a_freq','b_freq','c_freq','n_current','total_current','total_act_power','total_aprt_power'},
+        'emdata':{'a_total_act_energy','b_total_act_energy','c_total_act_energy','a_total_act_ret_energy','b_total_act_ret_energy','c_total_act_ret_energy','total_act','total_act_ret'},
+        # 1-phase power meter
+        'em1': {'voltage', 'current', 'freq', 'act_power'},
+        'em1data': {'total_act_energy', 'total_act_ret_energy'},
+        'pm1': {'voltage', 'current', 'apower', 'aprtpower', 'pf', 'freq',},
+        # switch
+        'switch': {'voltage', 'current', 'freq', 'apower', 'pf'},
+    }
+
+    def __init__(self, thread_name, protocol, username, password, address, useTLS, prefixes, suffixes, query_interval=1.0):
+        super(ShellyThread, self).__init__(thread_name, protocol)
+        self.username = username
+        self.password = password
+        self.address = address
+        self.useTLS = weeutil.weeutil.to_bool(useTLS)
+        self.query_interval = weeutil.weeutil.to_float(query_interval)
+        # Shelly devices can send to MQTT themselves.
+        self.mqtt_queue = None
+        self.mqtt_topic = None
+        # Read config and set observation type dictionary
+        device_data, ids, self.obs_dict = self.read_device_config(
+            thread_name,
+            self.username, self.password,
+            self.useTLS, self.address,
+            prefixes, suffixes, 
+            log_prefix="thread '%s', host '%s': " % (self.name,self.address),
+            log_data=True
+        )
+        self.device_name = device_data.get('name','')
+        self.last_energy = {id:dict() for id in set(ids)}
+        loginf("thread '%s', host '%s': obs_dict %s" % (
+            self.name, self.address, self.obs_dict))
+
+    @classmethod
+    def read_device_config(cls, thread_name, username, password, useTLS, host, prefixes, suffixes, log_prefix='', log_data=False):
+        """ read device type and set `self.obs_dict` accordingly """
+        if prefixes:
+            if not isinstance(prefixes, list): prefixes = [prefixes]
+        else:
+            prefixes = None
+        if suffixes:
+            if not isinstance(suffixes, list): suffixes = [suffixes]
+        else:
+            suffixes = None
+        # read the config out of the device
+        reply, connection, _ = cls.wget(None, username, password, useTLS, host, '/rpc/Shelly.GetConfig', 200, log_prefix=log_prefix)
+        connection.close()
+        # convert to JSON reply to dict
+        logdbg('%s bytes: %s' % (len(reply),reply))
+        reply = json.loads(reply)
+        # get device configuration
+        device_data = reply.get('sys',dict()).get('device',dict())
+        if log_data:
+            loginf("%sdevice '%s', mac address %s, firmware '%s'" % (
+                log_prefix, device_data.get('name',''), device_data.get('mac','unknown'), device_data.get('fw_id',''))
+            )
+        obs_dict = dict()
+        ids = []
+        for component, data in reply.items():
+            id = data.get('id')
+            if id is None and ':' in component: id = component.split(':')[1]
+            ids.append(id)
+            # contains of the name and the id
+            comp = component.split(':')[0]
+            if comp in ShellyThread.COMPONENTS:
+                if log_data:
+                    loginf("%schannel %s %s" % (
+                        log_prefix, component, data.get('name','')))
+                # get the observation type prefix
+                try:
+                    prefix = prefixes[id]
+                except (TypeError, LookupError):
+                    prefix = '%s%s' % (thread_name.lower(),id)
+                # get the observation type suffix, if any
+                try:
+                    suffix = suffixes[id]
+                except (TypeError, LookupError):
+                    suffix = ''
+                # set observation type dictionary entries
+                obss = ShellyThread.COMPONENTS[comp]
+                if comp in {'switch','pm1'}:
+                    obss.add('total_act_energy')
+                    obss.add('total_act_ret_energy')
+                    if comp=='switch':
+                        obss.add('on')
+                for obs in {'total_act_energy', 'total_act_ret_energy'}:
+                    if obs in obss:
+                        obss.add('sum_%s' % obs)
+                for obs in obss:
+                    obs_data = SHELLY_OBS[obs]
+                    obs_dict['%s:%s' % (obs,id)] = (
+                        '%s%s%s' % (prefix,obs_data[0],suffix),
+                        obs_data[1],
+                        obs_data[2],
+                        obs_data[3]
+                    )
+        return device_data, ids, obs_dict
+    
+    def process_energy(self, x, id):
+        """ calculate energy """
+        # Note: Shelly returns energy in float. With an ever increasing
+        #       value, accuracy is lost some day in far future.
+        for obs in {'total_act_energy', 'total_act_ret_energy'}:
+            try:
+                new_val = x['%s:%s' % (obs, id)]
+                last_val = self.last_energy[id].get(obs)
+                try:
+                    if last_val is not None and new_val>=last_val:
+                        x['sum_%s:%s' % (obs, id)] = weeutil.weeutil.to_float(new_val-last_val)
+                except (TypeError, ValueError, ArithmeticError):
+                    pass
+                self.last_energy[id][obs] = new_val
+            except LookupError:
+                pass
+    
+    def process_reply(self, reply):
+        """ process readings 
+        
+            All readings are float. But because they come from outside, we do
+            not rely on it.
+        """
+        x = dict()
+        ti = reply.get('sys',dict()).get('unixtime',time.time())
+        for component, data in reply.items():
+            # channel id
+            id = data.get('id')
+            # contains of the name and the id
+            comp = component.split(':')[0]
+            # readings
+            try:
+                if comp in {'switch','pm1'}:
+                    # all data
+                    for obs in ShellyThread.COMPONENTS[comp]:
+                        if obs in data:
+                            x['%s:%s' % (obs,id)] = weeutil.weeutil.to_float(data[obs])
+                    x['total_act_energy:%s' % id] = weeutil.weeutil.to_float(data['aenergy']['total'])
+                    x['total_act_ret_energy:%s' % id] = weeutil.weeutil.to_float(data['ret_aenergy']['total'])
+                    if comp=='switch':
+                        last_ti = self.last_energy[id].get('output_timestamp')
+                        diff = ti-last_ti if last_ti is not None else self.query_interval
+                        x['on:%s' % id] = diff if data['output'] else 0
+                        self.last_energy[id]['output_timestamp'] = ti
+                    self.process_energy(x, id)
+                elif comp in ShellyThread.COMPONENTS:
+                    # EM, EM1, EMData, EM1Data
+                    for obs in ShellyThread.COMPONENTS[comp]:
+                        if obs in data:
+                            x['%s:%s' % (obs,id)] = weeutil.weeutil.to_float(data[obs])
+                    if comp=='em1data':
+                        self.process_energy(x, id)
+            except (LookupError, ValueError):
+                pass
+        if x:
+            self.put_data(x)
+
+    @staticmethod
+    def wget(connection, username, password, useTLS, host, url_path, last_status, log_prefix='', max_len=4096):
+        """ request data from the device """
+        reply = None
+        try:
+            if connection is None:
+                if useTLS:
+                    connection = http.client.HTTPSConnection(host)
+                else:
+                    connection = http.client.HTTPConnection(host)
+            connection.request('GET',url_path,headers={'Host':host})
+            response = connection.getresponse()
+            if response.status!=last_status:
+                last_status = response.status
+                loginf("%sStatus %s - %s" % (log_prefix,response.status,response.reason))
+            if response.status==200:
+                reply = response.read(max_len)
+        except http.client.HTTPException as e:
+            if last_status!=11111:
+                logerr("%s%s - %s" % (log_prefix,e.__class__.__name__,e))
+            last_status = 11111
+            try:
+                connection.close()
+            except Exception:
+                pass
+            connection = None
+        except OSError as e:
+            if last_status!=22222:
+                logerr("%s%s - %s" % (log_prefix,e.__class__.__name__,e))
+            last_status = 22222
+            try:
+                connection.close()
+            except Exception:
+                pass
+            connection = None
+        return reply, connection, last_status
+    
+    def run(self):
+        loginf("thread '%s', host '%s': starting" % (self.name,self.address))
+        try:
+            last_status = 0
+            connection = None
+            while self.running:
+                reply, connection, last_status = self.wget(connection,
+                    self.username, self.password,
+                    self.useTLS,
+                    self.address, '/rpc/Shelly.GetStatus',last_status,
+                    log_prefix="thread '%s', host '%s': " % (self.name,self.address))
+                if reply:
+                    x = json.loads(reply)
+                    self.process_reply(x)
+                self.evt.wait(self.query_interval)
+        except Exception as e:
+            logerr("thread '%s', host '%s': %s - %s" % (self.name,self.address,e.__class__.__name__,e))
+            for ii in traceback.format_tb(e.__traceback__):
+                for jj in ii.splitlines():
+                    logerr("thread '%s', host '%s': *** %s" % (self.name,self.address,jj.replace('\n',' ').strip()))
+        finally:
+            loginf("thread '%s', host '%s' stopped" % (self.name,self.address))
+
+    
 ##############################################################################
 #    Thread to retrieve data from the E3/DC S10 station                      #
 ##############################################################################
@@ -1692,6 +1970,17 @@ class E3dcService(StdService):
                 query_interval,
                 self.mqtt_queue,
                 mqtt_topic)
+        elif protocol.lower()=='shelly':
+            self.threads[thread_name]['thread'] = ShellyThread(
+                thread_name,
+                protocol,
+                thread_dict.get('username'),
+                thread_dict.get('password'),
+                address,
+                thread_dict.get('use_tls', False),
+                thread_dict.get('prefixes'),
+                thread_dict.get('suffixes'),
+                query_interval)
         else:
             logerr("thread '%s': unknown protocol '%s'" % (thread_name,protocol))
             del self.threads[thread_name]
@@ -2130,8 +2419,16 @@ class E3dcUnits(StdService):
                 obs_dict = get_obs_dict(config_dict[name].get('protocol'))
                 # list of inverters covered by this section
                 inverters = config_dict[name].sections if config_dict[name].sections else ['']
+                # Shelly
+                if obs_dict==SHELLY_OBS:
+                    thread_dict = config_dict[name]
+                    _, _, obs_dict = ShellyThread.read_device_config(name,
+                        thread_dict.get('username'), thread_dict.get('password'),
+                        thread_dict.get('use_tls',False), thread_dict.get('host'),
+                        thread_dict.get('prefixes'), thread_dict.get('suffixes'),
+                        log_prefix="section '%s': " % name, log_data=False)
                 # In case of DTU add PVI DC observation types
-                if obs_dict==DTU_SGS_OBS:
+                elif obs_dict==DTU_SGS_OBS:
                     obs_dict = obs_dict.copy()
                     for tracker in range(config_dict[name].get('trackers',4)):
                         for obs, val in DTU_PV_OBS.items():

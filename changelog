@@ -34,3 +34,4 @@
 * remove out of range frequency values in some conditions
 * upgrade defaults
 * support for Hoymiles inverters
+* support for Shelly devices

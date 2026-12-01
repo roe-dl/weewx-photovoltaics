@@ -152,7 +152,7 @@ control panel of the device first. It is different from the user password.
         protocol = DTU
         host = replace_me
         # See note in the Hoymiles section
-        query_interval = 32
+        query_interval = 60
         # maximum number of trackers per inverter (optional, default 4)
         #trackers = 4
         # inverters (name the sections useful)
@@ -164,6 +164,17 @@ control panel of the device first. It is different from the user password.
             # observation type name suffix (optional)
             suffix = replace_me
         ...
+    [[MyDevice]]
+        # Shelly
+        # You can have several Shelly sections. Use different section names.
+        enable = false
+        protocol = Shelly
+        host = replace_me
+        # use encrypted HTTPS connection or plaintext HTTP connection
+        use_tls = false
+        query_interval = 10
+        prefixes = ...
+        suffixes = ...
     [[MQTT]]
         # MQTT output
         protocol = MQTT
@@ -426,6 +437,40 @@ Tag | Unit | Description
 
 To get the energy of a period of time use the `.diff` aggregator for
 `pviDCenergy*` and the `.sum` aggregator for `sumSolarEnergy`.
+
+### Shelly devices
+
+You can retrieve readings out of Shelly devices. More than one device is
+possible. 
+
+`prefix` in the following table is replaced by a prefix according to the configuration:
+* If an entry `prefixes` is present, use it as prefix. It is a list.
+  The first element is used for id 0, the second for id 1 etc.
+  For example, if the configuration is `prefixes = lamp, fridge`,
+  the observation types for the current would by `lampCurrent` for
+  id 0 and `fridgeCurrent` for id 1
+* Otherwise the prefix is the section name concatenated with the
+  id.
+
+You can also set a suffix, which is appended to the tag. Use the
+`suffixes` entry.
+
+Tag | Unit | Description
+----|------|-------------
+`prefixVoltage` | V | voltage
+`prefixCurrent` | V | current
+`prefixPower` | W | active power
+`prefixFrequency` | Hz | frequency (1 decimal only)
+`prefixConsumedEnergy` | Wh | total consumed energy since installation
+`prefixProducedEnergy` | Wh | total energy returned by the device since installation
+`prefixOnDur` | s | in case of a switch the time it was ON during the archive interval
+`prefixSumConsumedEnergy` | Wh | consumed energy during the archive interval
+`prefixSumProducedEnergy` | Wh | returned energy during the archive interval
+
+For the 3-phase devices append `L1`, `L2`, or `L3` for the phase.
+
+To get the energy of a period of time use the `.diff` aggregator for the
+energy tags without `Sum` in their name and the `.sum` aggregator otherwise.
 
 ### netzfrequenzmessung.de
 
@@ -801,3 +846,4 @@ infrequent to reveal anything of interest.
 * [example page](https://www.woellsdorf-wetter.de/photovoltaics/)
 * [photovoltaics icons](https://github.com/roe-dl/photovoltaicsicons)
 * [Python hoymiles-wifi driver](https://pypi.org/project/hoymiles-wifi/)
+* [Shelly API documentation](https://shelly-api-docs.shelly.cloud/gen2/)
