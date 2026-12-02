@@ -1064,7 +1064,7 @@ class ShellyThread(BaseThread):
         ids = []
         for component, data in reply.items():
             id = data.get('id')
-            if id is None and ':' in component: id = component.split(':')[1]
+            if id is None and ':' in component: id = int(component.split(':')[1])
             ids.append(id)
             # contains of the name and the id
             comp = component.split(':')[0]
